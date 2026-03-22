@@ -1,0 +1,99 @@
+#!/bin/bash
+
+WALLPAPER_DIR="$HOME/Pictures"
+
+mapfile -t wallpapers < <(find "$WALLPAPER_DIR" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.webp" -o -iname "*.gif" \) | sort)
+
+if [ ${#wallpapers[@]} -eq 0 ]; then
+  echo "No wallpapers found in $WALLPAPER_DIR"
+  exit 1
+fi
+
+selected=0
+count=${#wallpapers[@]}
+list_lines=$((count + 3))
+debounce_pid=""
+PREVIEW_ROWS=20
+PREVIEW_COLS=60
+SLEEP_TIME=0.3
+
+old_tty=$(stty -g)
+stty -echo raw
+
+cleanup() {
+  [[ -n "$debounce_pid" ]] && kill "$debounce_pid" 2>/dev/null
+  stty "$old_tty"
+  tput cnorm
+  tput rmcup
+}
+trap cleanup EXIT
+tput civis
+tput smcup
+tput clear
+
+clear_preview() {
+  # Delete all kitty images via graphics protocol (raw bytes to avoid shell escaping issues)
+  printf '\033_Ga=d,d=A;\033\134'
+  local blank=$(printf '%*s' "$PREVIEW_COLS" '')
+  for ((r=0; r<PREVIEW_ROWS; r++)); do
+    tput cup $((list_lines + r)) 0
+    printf '%s' "$blank"
+  done
+  tput cup 0 0
+}
+
+draw() {
+  tput cup 0 0
+  printf "Select a wallpaper (↑↓ to move, Enter to select, q to quit):\r\n\r\n"
+  for i in "${!wallpapers[@]}"; do
+    name=$(basename "${wallpapers[$i]}")
+    if [ "$i" -eq "$selected" ]; then
+      printf "\e[1;32m  ❯ %-40s\e[0m\r\n" "$name"
+    else
+      printf "    %-40s\r\n" "$name"
+    fi
+  done
+  tput cup 0 0
+}
+
+show_preview() {
+  [[ -n "$debounce_pid" ]] && kill "$debounce_pid" 2>/dev/null
+  local path="${wallpapers[$selected]}"
+  (
+    sleep $SLEEP_TIME
+    kitten icat --transfer-mode=memory --stdin=no \
+      --place="${PREVIEW_COLS}x${PREVIEW_ROWS}@0x${list_lines}" \
+      "$path" 2>/dev/null
+    tput cup 0 0
+  ) &
+  debounce_pid=$!
+}
+
+draw
+clear_preview
+show_preview
+
+while true; do
+  IFS= read -rsn1 key
+  if [[ $key == $'\x1b' ]]; then
+    read -rsn2 -t 0.1 key2
+    key+="$key2"
+  fi
+
+  case "$key" in
+    $'\x1b[A'|k)
+      ((selected--)); [ $selected -lt 0 ] && selected=$((count-1))
+      draw; clear_preview; show_preview ;;
+    $'\x1b[B'|j)
+      ((selected++)); [ $selected -ge $count ] && selected=0
+      draw; clear_preview; show_preview ;;
+    $'\r'|$'\n'|'')
+      path="${wallpapers[$selected]}"
+      cleanup
+      hyprctl hyprpaper preload "$path" &>/dev/null
+      hyprctl hyprpaper wallpaper ",$path" &>/dev/null
+      exit 0 ;;
+    q|Q)
+      exit 0 ;;
+  esac
+done
